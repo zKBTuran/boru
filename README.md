@@ -24,7 +24,6 @@ You can run the tests with `make test`.
 
 ### Upgrading from 1.1.4 or older
 
-* `nopass` was replaced by `require_password`, and is ignored now. Boru asks for a password unless you set `require_password=0`.
 * Boru refuses to run if `/etc/boru.conf` is not owned by root or if others can write to it. Older versions could create it like that. To fix it, run `chown root:root /etc/boru.conf` and `chmod 644 /etc/boru.conf` as root.
 * Keep a root shell open while upgrading, so that you can't lock yourself out.
 
@@ -38,7 +37,7 @@ You can run the tests with `make test`.
 
 Commands get a clean environment with a fixed `PATH`. Only the `TERM`, `COLORTERM`, `LS_COLORS`, `LANG`, `LANGUAGE`, `LC_*`, `DISPLAY` and `XAUTHORITY` variables are kept. You can pass others with `env`, for example `boru env EDITOR=vim crontab -e`.
 
-Every command and failed attempt is logged to syslog (`authpriv`).
+Commands and failed attempts are logged to syslog (`authpriv`).
 
 ## Configuration
 
@@ -48,7 +47,7 @@ This is the default configuration for boru:
 group=wheel
 wrong_pw_sleep=1000
 session_ttl=5
-require_password=1
+nopass=1
 ```
 Here is the meaning of these variables:
 
@@ -58,4 +57,4 @@ Here is the meaning of these variables:
 
 **session_ttl**: The amount of minutes a session lasts. Must be a positive integer. Set to 0 to disable.
 
-**require_password**: Sets whether boru will ask for a password. Set to 0 to never ask. ⚠️❗ ***Warning! Setting this to 0 lets every program you run become root. This is not recommended. Please do not do it if you have important data on your device.*** ❗⚠️
+**nopass**: Sets whether boru will ask for a password. Set to 0 to never ask, any other value asks. ⚠️❗ ***Warning! Setting this to 0 lets every program you run become root. This is not recommended. Please do not use it if you have important data on your device.*** ❗⚠️
