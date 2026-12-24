@@ -10,13 +10,22 @@ You can install Boru on other distributions but you have to clone and build the 
 -->
 ### Manual Installation
 
+You need a C compiler, `make` and the PAM development files (`pam` on Arch Linux, `libpam0g-dev` on Debian and Ubuntu, `pam-devel` on Fedora).
+
 ```
 $ git clone https://github.com/zKBTuran/boru
 $ cd boru
-# make
+$ make
 # make install
 ```
-After that, you are basically done. **If it doesn't work, you might have to change the configuration file. Which is in `/etc/boru.conf`, and set the group variable to the admin group you are in. If you don't know which group is it, you can check out `/etc/group`.**
+After that, you are basically done. This also installs `/etc/boru.conf` and `/etc/pam.d/boru`, unless they already exist. **If it doesn't work, you might have to set the group variable in `/etc/boru.conf` to the admin group you are in. If you don't know which group is it, you can check out `/etc/group`.**
+
+You can run the tests with `make test`.
+
+### Upgrading from 1.1.4 or older
+
+* Boru refuses to run if `/etc/boru.conf` is not owned by root or if others can write to it. Older versions could create it like that. To fix it, run `chown root:root /etc/boru.conf` and `chmod 644 /etc/boru.conf` as root.
+* Keep a root shell open while upgrading, so that you can't lock yourself out.
 
 ### Manual Uninstallation
 
@@ -26,6 +35,10 @@ After that, you are basically done. **If it doesn't work, you might have to chan
 
 ```$ boru [command]```
 
+Commands get a clean environment with a fixed `PATH`. Only the `TERM`, `COLORTERM`, `LS_COLORS`, `LANG`, `LANGUAGE`, `LC_*`, `DISPLAY` and `XAUTHORITY` variables are kept. You can pass others with `env`, for example `boru env EDITOR=vim crontab -e`.
+
+Commands and failed attempts are logged to syslog (`authpriv`).
+
 ## Configuration
 
 This is the default configuration for boru:
@@ -34,7 +47,7 @@ This is the default configuration for boru:
 group=wheel
 wrong_pw_sleep=1000
 session_ttl=5
-nopass=0
+nopass=1
 ```
 Here is the meaning of these variables:
 
@@ -44,4 +57,4 @@ Here is the meaning of these variables:
 
 **session_ttl**: The amount of minutes a session lasts. Must be a positive integer. Set to 0 to disable.
 
-**nopass**: Sets whether the boru will ask for password or not. Set to 0 to enable. ⚠️❗ ***Warning! This may cause a huge security hole in your system. This option is not recommended. Please do not use it if you have important data on your device.*** ❗⚠️ 
+**nopass**: Sets whether boru will ask for a password. Set to 0 to never ask, any other value asks. ⚠️❗ ***Warning! Setting this to 0 lets every program you run become root. This is not recommended. Please do not use it if you have important data on your device.*** ❗⚠️

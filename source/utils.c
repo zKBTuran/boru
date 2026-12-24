@@ -1,204 +1,144 @@
 #include "common.h"
 
-void genconf(const char *path) {
-    FILE *fp = fopen(path, "w");
-    if (!fp)
-        errx(1, "Could not create %s", path);
-
-    fprintf(fp, "group=wheel\n");
-    fprintf(fp, "wrong_pw_sleep=1000\n");
-    fprintf(fp, "session_ttl=5\n");
-    fprintf(fp, "nopass=1\n");
-
-    if (fclose(fp) != 0)
-        errx(1, "Error closing the file %s", path);
-}
-
-void getconf(FILE *fp, const char *entry, char *result, size_t len_result) {
-    char *token;
+void parseconf(FILE *fp, struct config *conf) {
     char line[256];
 
-    fseek(fp, 0, SEEK_SET);
-    while (fgets(line, sizeof(line), fp) != NULL) {
-        if (strncmp(entry, line, strlen(entry)) == 0) {
-            token = strchr(line, '=');
-            if (token) {
-                strncpy(result, token + 1, len_result - 1);
-                result[len_result - 1] = '\0';
-                result[strcspn(result, "\n")] = '\0';
-                return;
-            }
-        }
+    *conf = (struct config){"wheel", 1000, 5, 1};
+    while (fgets(line, sizeof(line), fp)) {
+        sscanf(line, "group=%63s", conf->group);
+        sscanf(line, "wrong_pw_sleep=%6d", &conf->wrong_pw_sleep);
+        sscanf(line, "session_ttl=%6d", &conf->session_ttl);
+        sscanf(line, "nopass=%d", &conf->nopass);
     }
 
-    errx(1, "Could not get '%s' entry in config", entry);
+    if (conf->wrong_pw_sleep < 0 || conf->session_ttl < 0)
+        errx(1, "wrong_pw_sleep and session_ttl can't be negative.");
+}
+
+void loadconf(const char *path, struct config *conf) {
+    struct stat st;
+    FILE *fp = fopen(path, "re");
+
+    if (!fp || fstat(fileno(fp), &st) < 0)
+        err(1, "Could not open %s", path);
+    if (st.st_uid != 0 || st.st_mode & (S_IWGRP | S_IWOTH))
+        errx(1, "%s must be owned by root and writable only by root.", path);
+
+    parseconf(fp, conf);
+    fclose(fp);
+}
+
+/* Replaces the caller's environment with a minimal one for root. */
+void sanitizeenv(void) {
+    static const char *const keep[] = {
+        "TERM", "COLORTERM", "LS_COLORS", "DISPLAY", "XAUTHORITY", "LANG", "LANGUAGE", "LC_ALL",
+        "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME"};
+    enum { COUNT = sizeof(keep) / sizeof(*keep) };
+    char *values[COUNT];
+
+    for (int i = 0; i < COUNT; i++) {
+        char *value = getenv(keep[i]);
+        /* Only XAUTHORITY is supposed to be a path. */
+        if (value && strcmp(keep[i], "XAUTHORITY") != 0 && strpbrk(value, "/%"))
+            value = NULL;
+        values[i] = value ? strdup(value) : NULL;
+    }
+
+    if (clearenv() || setenv("PATH", SAFE_PATH, 1) || setenv("HOME", "/root", 1) ||
+        setenv("USER", "root", 1) || setenv("LOGNAME", "root", 1) || setenv("SHELL", "/bin/sh", 1))
+        errx(1, "Could not set the environment");
+
+    for (int i = 0; i < COUNT; i++) {
+        if (values[i])
+            setenv(keep[i], values[i], 1);
+    }
+}
+
+void logcmd(const char *user, const char *note, char **program_argv) {
+    char cmd[1024] = "";
+
+    for (size_t len = 0; *program_argv && len < sizeof(cmd); program_argv++)
+        len += snprintf(cmd + len, sizeof(cmd) - len, " %s", *program_argv);
+
+    /* Control characters could be used to forge log entries. */
+    for (char *c = cmd; *c; c++) {
+        if ((unsigned char)*c < ' ' || *c == 0x7f)
+            *c = '?';
+    }
+    syslog(LOG_AUTHPRIV | LOG_NOTICE, "%s %s:%s", user, note, cmd);
 }
 
 void runprog(char **program_argv) {
-    if (setuid(0) < 0 || setgid(0) < 0)
-        err(1, "Could not setuid/setgid");
-
-    if (putenv("HOME=/root") != 0)
-        err(1, "Could not set HOME");
+    if (initgroups("root", 0) < 0 || setgid(0) < 0 || setuid(0) < 0)
+        err(1, "Could not switch to root");
 
     execvp(program_argv[0], program_argv);
-    err(1, "execvp");
-}
-
-int ensuredir(void) {
-    struct stat st;
-    if (stat("/run/boru", &st) == -1) {
-        if (mkdir("/run/boru", 0700) == -1)
-            err(1, "Could not create /run/boru");
-        if (stat("/run/boru", &st) == -1)
-            err(1, "Could not open /run/boru");
-    }
-
-    if (!S_ISDIR(st.st_mode) || st.st_uid != 0)
-        err(1, "Could not fstat /run/boru");
-
-    return 0;
+    err(1, "%s", program_argv[0]);
 }
 
 int getpstartts(int pid, unsigned long long *startts) {
-    char path[256], fc[4096];
+    char path[64], fc[4096];
     snprintf(path, sizeof(path), "/proc/%d/stat", pid);
 
-    int fd = open(path, O_RDONLY);
-    if (fd < 0)
-        err(1, "Could not open %s", path);
+    FILE *fp = fopen(path, "re");
+    if (!fp)
+        return -1;
+    fc[fread(fc, 1, sizeof(fc) - 1, fp)] = '\0';
+    fclose(fp);
 
-    int bytes_read = read(fd, fc, sizeof(fc) - 1);
-    close(fd);
-
-    if (bytes_read < 0)
-        err(1, "Could not read %s", path);
-
-    fc[bytes_read] = '\0';
-
+    /* The name may contain spaces, so start after it, at field 3. */
     char *ptr = strrchr(fc, ')');
     if (!ptr)
         return -1;
-    ptr++;
+    strtok(ptr, " ");
+    for (int field = 3; field < 22; field++)
+        strtok(NULL, " ");
 
-    int field = 0;
-    char *token = strtok(ptr, " ");
-    while (token) {
-        if (++field == 21) {
-            unsigned long long temp_ts = strtoull(token, NULL, 10);
-            if (temp_ts == 0 || temp_ts == ULLONG_MAX)
-                return -1;
-            *startts = temp_ts;
-            return 0;
-        }
-        token = strtok(NULL, " ");
-    }
-    return -1;
+    char *token = strtok(NULL, " ");
+    *startts = token ? strtoull(token, NULL, 10) : 0;
+    return *startts ? 0 : -1;
 }
 
-void setsession(int pid, unsigned int ts_ttl, int ruid) {
-    char ts_str[32], path[1024];
-    unsigned long long startts;
+/* A session is a file which is as old as the last password entry. */
+int getsession(const char *path, int ts_ttl) {
+    struct stat st;
+    if (stat(path, &st) < 0)
+        return 0;
 
-    if (ts_ttl == 0)
-        return;
+    time_t age = time(NULL) - st.st_mtime;
+    return age >= 0 && age < ts_ttl;
+}
 
-    if (ensuredir() < 0 || getpstartts(pid, &startts) < 0)
-        return;
-
-    snprintf(path, sizeof(path), "/run/boru/%d-%d-%llu", ruid, pid, startts);
-
-    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0700);
-    if (fd < 0) {
-        if (errno == EEXIST)
-            return;
+void setsession(const char *path) {
+    mkdir("/run/boru", 0700);
+    int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0600);
+    if (fd < 0)
         err(1, "Could not open %s", path);
-    }
-
-    snprintf(ts_str, sizeof(ts_str), "%llu", (unsigned long long)time(NULL));
-
-    if (write(fd, ts_str, strlen(ts_str)) < 0) {
-        close(fd);
-        err(1, "Could not write to %s", path);
-    }
-
     close(fd);
 }
 
-int getsession(int pid, unsigned int ts_ttl, int ruid) {
-    char ts_str[32], path[1024];
-    unsigned long long startts;
-
-    if (ts_ttl == 0)
-        return -1;
-
-    if (ensuredir() < 0 || getpstartts(pid, &startts) < 0)
-        return -1;
-
-    snprintf(path, sizeof(path), "/run/boru/%d-%d-%llu", ruid, pid, startts);
-
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) {
-        if (errno == ENOENT)
-            return -1;
-        err(1, "Could not open %s", path);
-    }
-
-    ssize_t bytes_read = read(fd, ts_str, sizeof(ts_str) - 1);
-    if (bytes_read < 0) {
-        close(fd);
-        err(1, "Could not read %s", path);
-    }
-
-    ts_str[bytes_read] = '\0';
-    close(fd);
-
-    unsigned long long file_ts = strtoull(ts_str, NULL, 10);
-    unsigned long long current_ts = time(NULL);
-
-    if (current_ts - file_ts > ts_ttl) {
-        unlink(path);
-        return -1;
-    }
-
-    return 0;
-}
-
-char *readpassphrase(const char *prompt, char *buf, size_t bufsz) {
-    int ttyfd;
+char *readpassphrase(const char *prompt, char *buf, size_t bufsz, int echo) {
     struct termios oldterm, newterm;
+    ssize_t n = -1;
 
-    ttyfd = open("/dev/tty", O_RDWR);
-    if (ttyfd < 0)
+    int ttyfd = open("/dev/tty", O_RDWR | O_CLOEXEC);
+    if (ttyfd < 0 || tcgetattr(ttyfd, &oldterm) < 0)
         return NULL;
 
-    if (tcgetattr(ttyfd, &oldterm) < 0) {
-        close(ttyfd);
-        return NULL;
-    }
-
+    /* Ctrl-C ends the line instead of killing us with echo turned off. */
     newterm = oldterm;
-    newterm.c_lflag &= ~(ECHO | ECHOE | ECHOK | ECHONL);
-    if (tcsetattr(ttyfd, TCSAFLUSH, &newterm) < 0) {
-        close(ttyfd);
-        return NULL;
-    }
+    newterm.c_lflag &= ~(ISIG | (echo ? 0 : ECHO | ECHONL));
+    newterm.c_cc[VEOL] = oldterm.c_cc[VINTR];
 
-    if (write(ttyfd, prompt, strlen(prompt)) < 0) {
-        close(ttyfd);
-        return NULL;
-    }
-
-    ssize_t n = read(ttyfd, buf, bufsz);
-    if (n < 0) {
-        close(ttyfd);
-        return NULL;
-    }
-
-    buf[n > 0 ? n - 1 : 0] = '\0';
-
-    tcsetattr(ttyfd, TCSANOW, &oldterm);
+    if (tcsetattr(ttyfd, TCSAFLUSH, &newterm) == 0 && write(ttyfd, prompt, strlen(prompt)) >= 0)
+        n = read(ttyfd, buf, bufsz);
+    tcsetattr(ttyfd, TCSAFLUSH, &oldterm);
+    if (!echo)
+        dprintf(ttyfd, "\n");
     close(ttyfd);
 
+    if (n < 1 || buf[n - 1] != '\n')
+        return NULL;
+    buf[n - 1] = '\0';
     return buf;
 }
