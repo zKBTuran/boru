@@ -35,7 +35,9 @@ You can run the tests with `make test`.
 
 ```$ boru [command]```
 
-Commands get a clean environment with a fixed `PATH`. Only the `TERM`, `COLORTERM`, `LS_COLORS`, `LANG`, `LANGUAGE`, `LC_*`, `DISPLAY` and `XAUTHORITY` variables are kept. You can pass others with `env`, for example `boru env EDITOR=vim crontab -e`.
+Commands get your environment variables, with a few changes: `HOME` is `/root`, `USER` and `LOGNAME` are `root`, `XDG_RUNTIME_DIR` is `/run/user/0`, and the directories in your `PATH` are searched after the system ones. Graphical programs, sound and D-Bus use your session. For D-Bus, `make install` adds a policy that lets root connect to session buses. You have to log in again for it to take effect.
+
+The C library removes variables like `LD_PRELOAD` and `LD_LIBRARY_PATH` from every SUID program. Boru only restores them with `nopass=0`. Otherwise, use `boru env LD_LIBRARY_PATH=/some/path command`.
 
 Commands and failed attempts are logged to syslog (`authpriv`).
 

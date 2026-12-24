@@ -19,6 +19,7 @@ CFLAGS = $(CFLAGS_RELEASE)
 PAMDIR = /etc/pam.d
 PAM_AUTH = $(notdir $(firstword $(wildcard $(addprefix $(PAMDIR)/,system-auth common-auth base-auth))))
 PAM_ACCOUNT = $(patsubst %-auth,%-account,$(filter-out system-auth,$(PAM_AUTH)))$(filter system-auth,$(PAM_AUTH))
+DBUSDIR = /usr/share/dbus-1/session.d
 
 all: release
 
@@ -47,10 +48,11 @@ install: $(BINARY)
 	test -e $(DESTDIR)/etc/boru.conf || install -D -m 644 boru.conf $(DESTDIR)/etc/boru.conf
 	test -n "$(PAM_AUTH)" && printf 'auth include %s\naccount include %s\n' $(PAM_AUTH) $(PAM_ACCOUNT) > $(BUILDDIR)/pam
 	test -e $(DESTDIR)$(PAMDIR)/boru || install -D -m 644 $(BUILDDIR)/pam $(DESTDIR)$(PAMDIR)/boru
+	install -D -m 644 dbus.conf $(DESTDIR)$(DBUSDIR)/boru.conf
 	install -D -m 4755 $(BINARY) $(DESTDIR)/usr/bin/$(TARGET)
 
 uninstall:
-	rm -f $(DESTDIR)/usr/bin/$(TARGET) $(DESTDIR)/etc/boru.conf $(DESTDIR)$(PAMDIR)/boru
+	rm -f $(DESTDIR)/usr/bin/$(TARGET) $(DESTDIR)/etc/boru.conf $(DESTDIR)$(PAMDIR)/boru $(DESTDIR)$(DBUSDIR)/boru.conf
 
 clean:
 	rm -rf $(BUILDDIR)

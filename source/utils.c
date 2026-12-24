@@ -28,30 +28,61 @@ void loadconf(const char *path, struct config *conf) {
     fclose(fp);
 }
 
-/* Replaces the caller's environment with a minimal one for root. */
-void sanitizeenv(void) {
-    static const char *const keep[] = {
-        "TERM", "COLORTERM", "LS_COLORS", "DISPLAY", "XAUTHORITY", "LANG", "LANGUAGE", "LC_ALL",
-        "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME"};
-    enum { COUNT = sizeof(keep) / sizeof(*keep) };
-    char *values[COUNT];
+/* The C library removes variables like LD_PRELOAD from SUID programs, but the
+ * kernel still has the original environment. */
+char **fullenv(void) {
+    char **env = NULL;
+    size_t count = 0, size;
+    FILE *fp = fopen("/proc/self/environ", "re");
+    if (!fp)
+        err(1, "Could not read the environment");
 
-    for (int i = 0; i < COUNT; i++) {
-        char *value = getenv(keep[i]);
-        /* Only XAUTHORITY is supposed to be a path. */
-        if (value && strcmp(keep[i], "XAUTHORITY") != 0 && strpbrk(value, "/%"))
-            value = NULL;
-        values[i] = value ? strdup(value) : NULL;
+    do {
+        if (!(env = realloc(env, (count + 1) * sizeof(*env))))
+            err(1, "realloc");
+        env[count] = NULL;
+        size = 0;
+        if (getdelim(&env[count], &size, '\0', fp) < 0)
+            env[count] = NULL;
+    } while (env[count++]);
+
+    fclose(fp);
+    return env;
+}
+
+/* Passes the caller's environment on to root. */
+void importenv(char **env) {
+    char path[8192] = SAFE_PATH, socket[256];
+    environ = env;
+
+    /* The caller's directories come last, so they can't replace system commands. */
+    char *dirs = getenv("PATH") ? strdup(getenv("PATH")) : NULL;
+    for (char *dir = dirs ? strtok(dirs, ":") : NULL; dir; dir = strtok(NULL, ":")) {
+        if (*dir == '/' && strlen(path) + strlen(dir) + 2 <= sizeof(path))
+            strcat(strcat(path, ":"), dir);
+    }
+    free(dirs);
+
+    /* Root gets its own runtime directory, so that it doesn't leave files in
+     * the caller's. Display and sound still have to be found, though. */
+    const char *display = getenv("WAYLAND_DISPLAY"), *runtime = getenv("XDG_RUNTIME_DIR");
+    if (runtime) {
+        if (display && *display != '/') {
+            snprintf(socket, sizeof(socket), "%s/%s", runtime, display);
+            setenv("WAYLAND_DISPLAY", socket, 1);
+        }
+        snprintf(socket, sizeof(socket), "unix:%s/pulse/native", runtime);
+        setenv("PULSE_SERVER", socket, 0);
+        setenv("PIPEWIRE_RUNTIME_DIR", runtime, 0);
+
+        mkdir("/run/user", 0755);
+        mkdir("/run/user/0", 0700);
+        setenv("XDG_RUNTIME_DIR", "/run/user/0", 1);
     }
 
-    if (clearenv() || setenv("PATH", SAFE_PATH, 1) || setenv("HOME", "/root", 1) ||
-        setenv("USER", "root", 1) || setenv("LOGNAME", "root", 1) || setenv("SHELL", "/bin/sh", 1))
-        errx(1, "Could not set the environment");
-
-    for (int i = 0; i < COUNT; i++) {
-        if (values[i])
-            setenv(keep[i], values[i], 1);
-    }
+    if (setenv("PATH", path, 1) || setenv("HOME", "/root", 1) || setenv("USER", "root", 1) ||
+        setenv("LOGNAME", "root", 1))
+        err(1, "Could not set the environment");
 }
 
 void logcmd(const char *user, const char *note, char **program_argv) {
@@ -68,10 +99,11 @@ void logcmd(const char *user, const char *note, char **program_argv) {
     syslog(LOG_AUTHPRIV | LOG_NOTICE, "%s %s:%s", user, note, cmd);
 }
 
-void runprog(char **program_argv) {
+void runprog(char **program_argv, char **env) {
     if (initgroups("root", 0) < 0 || setgid(0) < 0 || setuid(0) < 0)
         err(1, "Could not switch to root");
 
+    importenv(env);
     execvp(program_argv[0], program_argv);
     err(1, "%s", program_argv[0]);
 }
