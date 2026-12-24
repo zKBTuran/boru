@@ -26,9 +26,10 @@ struct config {
 void authenticate(const char *user, int need_password, int sleep_ms);
 void parseconf(FILE *fp, struct config *conf);
 void loadconf(const char *path, struct config *conf);
-void sanitizeenv(void);
+char **fullenv(void);
+void importenv(char **env);
 void logcmd(const char *user, const char *note, char **program_argv);
-void runprog(char **program_argv);
+void runprog(char **program_argv, char **env);
 int getpstartts(int pid, unsigned long long *startts);
 int getsession(const char *path, int ts_ttl);
 void setsession(const char *path);

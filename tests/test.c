@@ -37,14 +37,16 @@ int main(void) {
     CHECK(memory && getpstartts(getpid(), &after) == 0 && before == after);
     free(memory);
 
-    setenv("PATH", "/tmp/evil", 1);
-    setenv("PYTHONPATH", "/tmp/evil", 1);
-    setenv("LC_ALL", "../tmp/evil", 1);
-    setenv("LANG", "en_US.UTF-8", 1);
-    sanitizeenv();
-    CHECK(strcmp(getenv("PATH"), SAFE_PATH) == 0);
-    CHECK(!getenv("PYTHONPATH") && !getenv("LC_ALL"));
-    CHECK(getenv("LANG") && strcmp(getenv("LANG"), "en_US.UTF-8") == 0);
+    char *env[] = {"PATH=/tmp/first::.:/opt/bin", "USE=wayland", "PYTHONPATH=/opt/lib", "HOME=/home/user",
+                   "WAYLAND_DISPLAY=wayland-1", "XDG_RUNTIME_DIR=/run/user/1000", NULL};
+    importenv(env);
+    CHECK(strcmp(getenv("PATH"), SAFE_PATH ":/tmp/first:/opt/bin") == 0);
+    CHECK(getenv("USE") && getenv("PYTHONPATH"));
+    CHECK(strcmp(getenv("HOME"), "/root") == 0);
+    CHECK(strcmp(getenv("WAYLAND_DISPLAY"), "/run/user/1000/wayland-1") == 0);
+    CHECK(strcmp(getenv("PULSE_SERVER"), "unix:/run/user/1000/pulse/native") == 0);
+    CHECK(strcmp(getenv("PIPEWIRE_RUNTIME_DIR"), "/run/user/1000") == 0);
+    CHECK(strcmp(getenv("XDG_RUNTIME_DIR"), "/run/user/0") == 0);
 
     puts(failures ? "Some tests failed." : "All tests passed.");
     return failures != 0;

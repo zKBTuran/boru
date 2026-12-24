@@ -31,10 +31,13 @@ int main(int argc, char **argv) {
     if (geteuid() != 0)
         errx(1, "The boru binary needs to be installed as SUID.");
 
-    sanitizeenv();
+    /* Hide the caller's environment from PAM, only the command gets it. */
+    char **env = environ;
+    environ = NULL;
+
     int ruid = getuid(), ppid = getppid();
     if (ruid == 0)
-        runprog(&argv[1]);
+        runprog(&argv[1], env);
 
     loadconf(CONFIG_PATH, &conf);
 
@@ -59,6 +62,10 @@ int main(int argc, char **argv) {
     if (need_password && use_session)
         setsession(session);
 
+    /* Without a password there is nothing left that this could bypass. */
+    if (conf.nopass == 0)
+        env = fullenv();
+
     logcmd(user, "ran", &argv[1]);
-    runprog(&argv[1]);
+    runprog(&argv[1], env);
 }
